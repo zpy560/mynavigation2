@@ -165,6 +165,7 @@ void AutonomousFixedPathController::setPlan(const nav_msgs::msg::Path & path)
   ready_ = false;
   terminal_review_.reset();
   trim_.reset();
+  stable_terminal_pose_.reset();
   trim_paused_ = false;
   trim_confirm_stamp_.reset();
   trim_resume_since_.reset();
@@ -604,6 +605,7 @@ geometry_msgs::msg::TwistStamped AutonomousFixedPathController::computeVelocityC
   }
   if (pauseForLocalization(localized, robot, measured, tf_stamp, steady_time))
   {
+    stable_terminal_pose_.reset();
     resume_ramp_active_ = false;
     return command;
   }
@@ -630,10 +632,36 @@ geometry_msgs::msg::TwistStamped AutonomousFixedPathController::computeVelocityC
     command = tracker_.computeVelocityCommands(pose, velocity, checker);
     terminal_ = tracker_.isTerminalStopLatched();
   }
+  const bool stable_terminal_candidate = terminal_ && !cusp_segment && !rotation_only_ &&
+    !trim_.active && !blocked_ && stationary && xy <= 0.030 && tf_age <= localization_timeout_;
+  if (!stable_terminal_candidate)
+  {
+    stable_terminal_pose_.reset();
+  }
+  else if (!stable_terminal_pose_ || tf_stamp < stable_terminal_tf_stamp_ ||
+    detail::fixedDistance(robot, *stable_terminal_pose_) > 0.010 ||
+    std::abs(detail::fixedAngle(tf2::getYaw(robot.pose.orientation) -
+    tf2::getYaw(stable_terminal_pose_->pose.orientation))) > 0.04)
+  {
+    stable_terminal_pose_ = robot;
+    stable_terminal_since_ = steady_time;
+    stable_terminal_tf_stamp_ = tf_stamp;
+  }
   if (terminal_)
   {
     command.twist = geometry_msgs::msg::Twist();
-    if (trim_.active)
+    if (stable_terminal_pose_)
+    {
+      if (steady_time - stable_terminal_since_ >= 1.0 && tf_stamp > stable_terminal_tf_stamp_)
+      {
+        terminal_review_.phase = detail::FixedReviewPhase::READY;
+      }
+      else
+      {
+        terminal_review_.reset();
+      }
+    }
+    else if (trim_.active)
     {
       if (xy > position_tolerance + terminal_capture_margin_ || !trimPoseAllowed(robot.pose.position.x, robot.pose.position.y) || !detail::fixedTrimWithinBudget(trim_, trim_limits_, steady_time))
       {
@@ -661,10 +689,15 @@ geometry_msgs::msg::TwistStamped AutonomousFixedPathController::computeVelocityC
         // 至少两个不同源时间戳，且持续超差 0.2 s，才允许新微调；短暂回圈仍按原规则验收。
         if (terminal_review_.position_since && time - *terminal_review_.position_since >= trim_confirm_duration_ && tf_stamp > *trim_confirm_stamp_)
         {
-          if (!trimPoseAllowed(robot.pose.position.x, robot.pose.position.y) || !detail::beginFixedTrim(trim_, trim_limits_, steady_time))
+          if (!trimPoseAllowed(robot.pose.position.x, robot.pose.position.y))
           {
             status("FAILED");
-            throw nav2_core::PlannerException("Autonomous fixed trim cannot start within original segment and budgets");
+            throw nav2_core::PlannerException("Autonomous fixed trim rejected: pose outside original segment or corridor");
+          }
+          if (!detail::beginFixedTrim(trim_, trim_limits_, steady_time))
+          {
+            status("FAILED");
+            throw nav2_core::PlannerException("Autonomous fixed trim rejected: attempt, distance or time budget unavailable");
           }
           terminal_review_.reset();
           trim_paused_ = false;
@@ -696,6 +729,7 @@ geometry_msgs::msg::TwistStamped AutonomousFixedPathController::computeVelocityC
   if (obstacle_check_enabled_ && !trajectoryFree(pose, measured, command.twist))
   {
     ready_ = false;
+    stable_terminal_pose_.reset();
     terminal_review_.reset();
     trim_paused_ = trim_.active;
     trim_confirm_stamp_.reset();
@@ -716,6 +750,7 @@ geometry_msgs::msg::TwistStamped AutonomousFixedPathController::computeVelocityC
   else if (blocked_)
   {
     ready_ = false;
+    stable_terminal_pose_.reset();
     terminal_review_.reset();
     trim_paused_ = trim_.active;
     trim_confirm_stamp_.reset();

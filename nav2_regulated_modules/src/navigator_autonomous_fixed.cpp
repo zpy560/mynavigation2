@@ -128,10 +128,10 @@ void RegulatedNavigator::finishFrozenSegment()
   // 旋转段没有位移可供收敛，与控制器一样改用独立的位置验收半径。
   const double cusp_xy = get_parameter("autonomous_fixed_cusp_xy_tolerance").as_double();
   const double rotation_xy = get_parameter("autonomous_fixed_rotation_position_tolerance").as_double();
-  const double xy = final ? get_parameter("autonomous_fixed_xy_tolerance").as_double()
+  const double xy = final && !segment.rotation ? 0.030 : final ? get_parameter("autonomous_fixed_xy_tolerance").as_double()
                           : (segment.rotation && rotation_xy > 0.0 ? std::max(cusp_xy, rotation_xy) : cusp_xy);
   const double yaw = final ? get_parameter("autonomous_fixed_yaw_tolerance").as_double() : 0.08726646259971647;
-  if (!lookupCurrentPose(pose) || !fixedVelocityStopped() || detail::fixedDistance(pose, target) > xy || std::abs(detail::fixedAngle(tf2::getYaw(pose.pose.orientation) - tf2::getYaw(target.pose.orientation))) > yaw)
+  if (!lookupCurrentPose(pose) || !fixedVelocityStopped() || detail::fixedDistance(pose, target) > xy || ((!final || segment.rotation) && std::abs(detail::fixedAngle(tf2::getYaw(pose.pose.orientation) - tf2::getYaw(target.pose.orientation))) > yaw))
   {
     failTask("固定子路径返回成功，但目标位姿或新鲜停稳复核未通过");
     return;

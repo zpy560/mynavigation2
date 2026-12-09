@@ -82,6 +82,9 @@ private:
   int trim_direction_ = 0;
   bool trim_paused_ = false;
   std::optional<double> trim_confirm_stamp_;
+  std::optional<geometry_msgs::msg::PoseStamped> stable_terminal_pose_;
+  double stable_terminal_since_ = 0.0;
+  double stable_terminal_tf_stamp_ = 0.0;
   std::optional<double> trim_resume_since_;
   double trim_confirm_duration_ = 0.2;
   double trim_speed_limit_ = 0.02;
