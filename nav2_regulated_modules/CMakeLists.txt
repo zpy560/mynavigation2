@@ -152,7 +152,6 @@ install(DIRECTORY
   maps
   params
   rviz
-  src
   DESTINATION share/${PROJECT_NAME}
 )
 
