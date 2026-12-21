@@ -47,6 +47,10 @@ protected:
   bool transformPose(
     const std::string & frame, const geometry_msgs::msg::PoseStamped & input,
     geometry_msgs::msg::PoseStamped & output) const override;
+  // 方案 A：把接近段的制动目标再压到不超过蠕动上限，使整段
+  // approach_velocity_scaling_dist_ 窗口都按该速度前进，而非仅在曲线最末端触达。
+  // remaining 由基类传入，仅在接近段被调用；本覆写直接返回配制值。
+  double approachSpeedCeiling(const double remaining) const override;
   // 充电专用修正不另设钩子：直接在 transformPose 里程分支末段原位追加，维持单点扩展。
   // 从 odometry 帧（A）到 map 帧（B）的二维刚体变换参数：以传入的 map 位姿为锚点，
   // 与当前里程采样同拍对齐，得到旋转角与平移（p_map = R·p_odom + t）。
@@ -63,6 +67,9 @@ private:
 
   std::string charge_odometry_topic_{"/odometry"};
   double charge_odom_max_age_{0.1};
+  // 接近段蠕动上限（方案 A）：整段接近窗口的速度不超过该值；基类同参数已声明，
+  // 这里读同名键存成本成员，供 approachSpeedCeiling 覆写返回。
+  double crawl_ceiling_speed_{0.0};
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
   // 里程参考与最新采样共用互斥锁：回调写、控制循环读，均在锁内完成。
   mutable std::mutex state_mutex_;

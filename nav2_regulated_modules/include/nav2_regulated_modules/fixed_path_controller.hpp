@@ -79,6 +79,13 @@ protected:
   // 分派，派生类可在基类变换完成后附加充电专用修正，基类控制循环无需改动。
   virtual bool transformPose(const std::string & frame, const geometry_msgs::msg::PoseStamped & input, geometry_msgs::msg::PoseStamped & output) const;
 
+  // 终点制动段速度上限钩子（remaining 为剩余路径距离，单位 m）：基类在计算固定减速度
+  // 制动目标后取其较小值。默认返回正无穷表示不干预，基类制动曲线保持不变。
+  // 基类只在接近段（剩余距离已落入 approach_velocity_scaling_dist_ 窗口）调用，派生
+  // 控制器覆写后无需重复判断剩余距离。充电派生用它把整段接近速度压到蠕动值，替代默认
+  // 仅曲线末端才触达的下限行为。
+  virtual double approachSpeedCeiling(const double remaining) const;
+
 private:
   enum class Phase
   {
