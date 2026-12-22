@@ -322,7 +322,7 @@ regulated_navigator:
     # 底盘运动状态过期阈值，单位秒。
     chassis_motion_state_timeout: 0.2
     # 底盘控制指令过期阈值，单位秒。
-    chassis_command_timeout: 0.15
+    chassis_command_timeout: 0.04
     # 底盘控制输出频率，单位 Hz。
     chassis_publish_rate: 100.0
     # 底盘未指定线速度时采用的速度上限，单位米每秒。
@@ -621,13 +621,13 @@ controller_server:
       # 起点原地对齐角速度比例增益。
       rotate_to_heading_kp: 1.5
       # 接近目标时允许的最小线速度，单位米每秒。
-      min_approach_linear_velocity: 0.005
+      min_approach_linear_velocity: 0.001
       # 进入目标减速区的距离，0.4 米起进入制动并过渡到蠕动，单位米。
-      approach_velocity_scaling_dist: 0.4
+      approach_velocity_scaling_dist: 0.35
       # 终点减速计算使用的线性减速度，单位米每二次方秒。
       goal_linear_deceleration: 0.1
       # 终点微量接近速度，单位米每秒。
-      goal_final_approach_velocity: 0.008
+      goal_final_approach_velocity: 0.01
       # 终点制动反应预留时间，单位秒。
       goal_braking_reaction_time: 0.1
       # 终点制动安全裕量，单位米。

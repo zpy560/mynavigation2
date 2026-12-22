@@ -38,6 +38,13 @@ void ChargingController::configure(
   FixedPathController::configure(parent, std::move(name), std::move(tf), std::move(costmap_ros));
   node->get_parameter(param_prefix + "charge_odometry_topic", charge_odometry_topic_);
   node->get_parameter(param_prefix + "charge_odom_max_age", charge_odom_max_age_);
+  // 方案 A：接近段蠕动上限直接复用基类终点微量接近速度参数（同一插件命名空间，
+  // 基类已声明同名键），保证 YAML 里该项同时驱动“接近段上限”与“末端下限”两个语义。
+  node->get_parameter(param_prefix + "goal_final_approach_velocity", crawl_ceiling_speed_);
+  if (crawl_ceiling_speed_ < 0.0 || !std::isfinite(crawl_ceiling_speed_))
+  {
+    throw nav2_core::PlannerException("ChargingController goal_final_approach_velocity must be finite and non-negative");
+  }
   // 保留负值或非有限的上限只会让新鲜度门控失效，里程过旧时可能带着陈旧位姿继续控制。
   if (charge_odom_max_age_ <= 0.0 || !std::isfinite(charge_odom_max_age_))
   {
@@ -136,6 +143,14 @@ bool ChargingController::getTransformMatrixFromAToB(
       ref_theta_, ref_tx_, ref_ty_, charge_odometry_topic_);
   }
   return reference_valid_;
+}
+
+// 方案 A：接近段制动目标被基类再压到本值以内，使 approach_velocity_scaling_dist_
+// 窗口的整段接近速度都等于 goal_final_approach_velocity_（如 0.003 m/s），替代原先
+// 只有制动曲线末端约 45 微米才触达蠕动速度的行为。remaining 参数不用，基类只在接近段调用。
+double ChargingController::approachSpeedCeiling(const double /* remaining */) const
+{
+  return crawl_ceiling_speed_;
 }
 
 // 里程订阅回调：高频到达，只缓存最新采样，折算与新鲜度判断在消费时进行。

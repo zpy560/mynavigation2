@@ -662,6 +662,9 @@ geometry_msgs::msg::TwistStamped FixedPathController::computeVelocityCommands(co
       {
         braking_target = std::min(linear_magnitude, std::max(braking_target, goal_final_approach_velocity_));
       }
+      // 派生控制器可在接近段把制动目标进一步压到各自蠕动上限（默认正无穷不干预）。
+      // remaining 为锁停前的原始剩余弧长，与制动窗口判断口径一致。
+      braking_target = std::min(braking_target, approachSpeedCeiling(remaining));
       // 取上一命令与当前目标的较小值，使制动命令幅值单调下降。
       linear_magnitude = detail::boundedBrakingCommand(last_braking_command_magnitude_, braking_target);
       last_braking_command_magnitude_ = linear_magnitude;
@@ -884,6 +887,13 @@ double FixedPathController::poseYaw(const geometry_msgs::msg::PoseStamped & pose
 double FixedPathController::poseDistance(const geometry_msgs::msg::PoseStamped & first, const geometry_msgs::msg::PoseStamped & second)
 {
   return std::hypot(first.pose.position.x - second.pose.position.x, first.pose.position.y - second.pose.position.y);
+}
+
+// 接近段制动目标速度上限：基类默认不干预（正无穷），min(target, +∞) 保持原目标不变。
+// 充电等派生控制器覆写为各自蠕动上限后，制动段目标再被压到该值以内。
+double FixedPathController::approachSpeedCeiling(const double /* remaining */) const
+{
+  return std::numeric_limits<double>::infinity();
 }
 
 }
