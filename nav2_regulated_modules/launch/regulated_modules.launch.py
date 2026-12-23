@@ -335,6 +335,10 @@ def launch_unified(context, rewrites, rviz):
     if not math.isfinite(rotation_limit) or rotation_limit <= 0.0:
         raise ValueError('controller rotate_to_heading_angular_vel must be finite and positive')
     fixed['velocity_smoother']['ros__parameters']['collision_rotation_max_velocity'] = rotation_limit
+    # 自主通道按自身旋转上限限速，避免逐周期缩小基于反馈的角速度请求。
+    lattice_controller = lattice['controller_server']['ros__parameters']['AutonomousFixedPathController']
+    lattice['velocity_smoother']['ros__parameters']['collision_rotation_max_velocity'] = (
+        lattice_controller['max_angular_velocity'])
     if adaptive:
         fixed['velocity_smoother']['ros__parameters'].update(
             max_decel=[-1.0, 0.0, -3.2], immediate_stop_on_zero_command=True)
