@@ -41,14 +41,18 @@
 #include <string>
 #include <vector>
 #include <chrono>
+// ooii: std::cos/std::sin, tf2::getYaw（车体盒剔除）
+#include <cmath>
 
 #include "tf2/convert.h"
+#include "tf2/utils.h"
 #include "sensor_msgs/point_cloud2_iterator.hpp"
 using namespace std::chrono_literals;
 
 namespace nav2_costmap_2d
 {
-ObservationBuffer::ObservationBuffer(const nav2_util::LifecycleNode::WeakPtr & parent, std::string topic_name, double observation_keep_time, double expected_update_rate, double min_obstacle_height, double max_obstacle_height, double obstacle_max_range, double obstacle_min_range, double raytrace_max_range, double raytrace_min_range, tf2_ros::Buffer & tf2_buffer, std::string global_frame, std::string sensor_frame, tf2::Duration tf_tolerance) : tf2_buffer_(tf2_buffer), observation_keep_time_(rclcpp::Duration::from_seconds(observation_keep_time)), expected_update_rate_(rclcpp::Duration::from_seconds(expected_update_rate)), global_frame_(global_frame), sensor_frame_(sensor_frame), topic_name_(topic_name), min_obstacle_height_(min_obstacle_height), max_obstacle_height_(max_obstacle_height), obstacle_max_range_(obstacle_max_range), obstacle_min_range_(obstacle_min_range), raytrace_max_range_(raytrace_max_range), raytrace_min_range_(raytrace_min_range), tf_tolerance_(tf_tolerance) {
+// ooii: 末尾新增 self_filter_* 参数（车体盒剔除），不需要时整体删掉
+ObservationBuffer::ObservationBuffer(const nav2_util::LifecycleNode::WeakPtr & parent, std::string topic_name, double observation_keep_time, double expected_update_rate, double min_obstacle_height, double max_obstacle_height, double obstacle_max_range, double obstacle_min_range, double raytrace_max_range, double raytrace_min_range, tf2_ros::Buffer & tf2_buffer, std::string global_frame, std::string sensor_frame, tf2::Duration tf_tolerance, bool self_filter_enabled, std::string self_filter_frame, double self_filter_min_x, double self_filter_max_x, double self_filter_min_y, double self_filter_max_y, double self_filter_min_z, double self_filter_max_z, bool self_filter_box2_enabled, std::string self_filter_box2_frame, double self_filter_box2_min_x, double self_filter_box2_max_x, double self_filter_box2_min_y, double self_filter_box2_max_y, double self_filter_box2_min_z, double self_filter_box2_max_z) : tf2_buffer_(tf2_buffer), observation_keep_time_(rclcpp::Duration::from_seconds(observation_keep_time)), expected_update_rate_(rclcpp::Duration::from_seconds(expected_update_rate)), global_frame_(global_frame), sensor_frame_(sensor_frame), topic_name_(topic_name), min_obstacle_height_(min_obstacle_height), max_obstacle_height_(max_obstacle_height), obstacle_max_range_(obstacle_max_range), obstacle_min_range_(obstacle_min_range), raytrace_max_range_(raytrace_max_range), raytrace_min_range_(raytrace_min_range), tf_tolerance_(tf_tolerance), self_filter_enabled_(self_filter_enabled), self_filter_frame_(self_filter_frame), self_filter_min_x_(self_filter_min_x), self_filter_max_x_(self_filter_max_x), self_filter_min_y_(self_filter_min_y), self_filter_max_y_(self_filter_max_y), self_filter_min_z_(self_filter_min_z), self_filter_max_z_(self_filter_max_z), self_filter_box2_enabled_(self_filter_box2_enabled), self_filter_box2_frame_(self_filter_box2_frame), self_filter_box2_min_x_(self_filter_box2_min_x), self_filter_box2_max_x_(self_filter_box2_max_x), self_filter_box2_min_y_(self_filter_box2_min_y), self_filter_box2_max_y_(self_filter_box2_max_y), self_filter_box2_min_z_(self_filter_box2_min_z), self_filter_box2_max_z_(self_filter_box2_max_z) {
   auto node = parent.lock();
   clock_ = node->get_clock();
   logger_ = node->get_logger();
@@ -95,6 +99,43 @@ void ObservationBuffer::bufferCloud(const sensor_msgs::msg::PointCloud2 & cloud)
     tf2_buffer_.transform(cloud, global_frame_cloud, global_frame_, tf_tolerance_);
     global_frame_cloud.header.stamp = cloud.header.stamp;
 
+    // ooii: 车体盒剔除 start ---- 每个盒取该帧时刻 frame(默认 base_link) 在 global 下的位姿
+    // 第一个盒是车体，第二个盒是伸到车体外的机械臂
+    struct SelfFilterBoxLocal
+    {
+      bool active;
+      double tx, ty, tz;
+      double cos_yaw, sin_yaw;
+      double min_x, max_x, min_y, max_y, min_z, max_z;
+    };
+    std::vector<SelfFilterBoxLocal> self_filter_boxes;
+    auto prepare_self_filter_box = [&](
+      bool enabled, const std::string & frame,
+      double min_x, double max_x, double min_y, double max_y, double min_z, double max_z)
+    {
+      if (!enabled) {
+        return;
+      }
+      SelfFilterBoxLocal box{false, 0.0, 0.0, 0.0, 1.0, 0.0, min_x, max_x, min_y, max_y, min_z, max_z};
+      try {
+        const geometry_msgs::msg::TransformStamped tf = tf2_buffer_.lookupTransform(global_frame_, frame, cloud.header.stamp, tf_tolerance_);
+        const double yaw = tf2::getYaw(tf.transform.rotation);
+        box.active = true;
+        box.tx = tf.transform.translation.x;
+        box.ty = tf.transform.translation.y;
+        box.tz = tf.transform.translation.z;
+        box.cos_yaw = std::cos(yaw);
+        box.sin_yaw = std::sin(yaw);
+      } catch (tf2::TransformException & ex) {
+        // 取不到位姿时只跳过这个盒，不能因此丢掉整帧点云
+        RCLCPP_WARN_THROTTLE(logger_, *clock_, 5000, "self_filter: cannot get %s in %s, skip this box: %s", frame.c_str(), global_frame_.c_str(), ex.what());
+      }
+      self_filter_boxes.push_back(box);
+    };
+    prepare_self_filter_box(self_filter_enabled_, self_filter_frame_, self_filter_min_x_, self_filter_max_x_, self_filter_min_y_, self_filter_max_y_, self_filter_min_z_, self_filter_max_z_);
+    prepare_self_filter_box(self_filter_box2_enabled_, self_filter_box2_frame_, self_filter_box2_min_x_, self_filter_box2_max_x_, self_filter_box2_min_y_, self_filter_box2_max_y_, self_filter_box2_min_z_, self_filter_box2_max_z_);
+    // ooii: 车体盒剔除 end
+
     // now we need to remove observations from the cloud that are below
     // or above our height thresholds
     sensor_msgs::msg::PointCloud2 & observation_cloud = *(observation_list_.front().cloud_);
@@ -113,10 +154,38 @@ void ObservationBuffer::bufferCloud(const sensor_msgs::msg::PointCloud2 & cloud)
 
     // copy over the points that are within our height bounds
     sensor_msgs::PointCloud2Iterator<float> iter_z(global_frame_cloud, "z");
+    // ooii: 车体盒剔除需要 x/y
+    sensor_msgs::PointCloud2Iterator<float> iter_x(global_frame_cloud, "x");
+    sensor_msgs::PointCloud2Iterator<float> iter_y(global_frame_cloud, "y");
     std::vector<unsigned char>::const_iterator iter_global = global_frame_cloud.data.begin(), iter_global_end = global_frame_cloud.data.end();
     std::vector<unsigned char>::iterator iter_obs = observation_cloud.data.begin();
-    for (; iter_global != iter_global_end; ++iter_z, iter_global += global_frame_cloud.point_step)
+    for (; iter_global != iter_global_end; ++iter_z, ++iter_x, ++iter_y, iter_global += global_frame_cloud.point_step)
     {
+      // ooii: 车体盒剔除：点落在任一盒（车体/机械臂）内则丢弃，盒外的真实障碍/固定高度点云不受影响
+      if (!self_filter_boxes.empty())
+      {
+        bool in_self_filter_box = false;
+        for (const auto & box : self_filter_boxes) {
+          if (!box.active) {
+            continue;
+          }
+          const double sdx = *iter_x - box.tx;
+          const double sdy = *iter_y - box.ty;
+          const double slx = box.cos_yaw * sdx + box.sin_yaw * sdy;
+          const double sly = -box.sin_yaw * sdx + box.cos_yaw * sdy;
+          const double slz = *iter_z - box.tz;
+          if (slx >= box.min_x && slx <= box.max_x &&
+            sly >= box.min_y && sly <= box.max_y &&
+            slz >= box.min_z && slz <= box.max_z)
+          {
+            in_self_filter_box = true;
+            break;
+          }
+        }
+        if (in_self_filter_box) {
+          continue;  // ooii: 丢弃自身点（车体/机械臂）
+        }
+      }
       if ((*iter_z) <= max_obstacle_height_ && (*iter_z) >= min_obstacle_height_)
       {
         std::copy(iter_global, iter_global + global_frame_cloud.point_step, iter_obs);

@@ -6,14 +6,15 @@ The default starts headless Gazebo and both regulated Action servers.
 use_gazebo:=false switches to external sensor and velocity inputs.
 No Gazebo bottom-chassis TF or substitute localization is published here.
 
-use_collision_monitor:=true starts the collision detection module: dynamic
-zones (car_op_zones.py --drive-monitor), the default status source, and (when
-use_obstacle_status is also true) the status enumerator. The module does not
-change velocity. use_obstacle_status defaults true and makes the translator
-publish /collision_state (UInt8) and /obstacle_status_int (Int32); it runs with
---no-passthrough and never publishes /cmd_vel. The Nav2 collision_monitor
-velocity gate is separate and stays off unless use_collision_velocity_gate is
-true.
+use_collision_monitor:=true starts the collision detection module by including
+nav2_collision_monitor/launch/obstacle_status.launch.py (merged
+collision_state_generation node: default status source, zone polygons and the
+status enumerator). The module does not change velocity; it publishes
+/collision_state (UInt8) and /obstacle_status_int (Int32) and never publishes
+/cmd_vel. The simulation passes the sim zone profile and /scan through that
+launch's arguments. The Nav2 collision_monitor velocity gate is separate, stays
+in regulated_modules (use_collision_velocity_gate) and stays off unless it is
+set true.
 """
 
 import os
@@ -49,6 +50,12 @@ def generate_launch_description():
     car_op_status_value = LaunchConfiguration('car_op_status_value', default='1')
     car_op_status_topic = LaunchConfiguration('car_op_status_topic', default='/robot_move_state')
     use_collision_visualization = LaunchConfiguration('use_collision_visualization', default=default_collision_visualization)
+    # 本地运动学细分：上位机只下正走/倒走，不报转弯。实测 |w_car| 超过该灰度 rad/s
+    # 时合并脚本把碰撞框切换为原地旋转圆形框（窄空间转向用）；0 关闭。
+    # 2026-12-30 暂时关闭转弯切圆：置 0 停用；恢复改回 '0.1'。
+    turn_w_threshold = LaunchConfiguration('turn_w_threshold', default='0')
+    # 方向细分：实测 v_car < -阈值 时把「正走」命令态切到倒走碰撞框；0 关闭。
+    back_v_threshold = LaunchConfiguration('back_v_threshold', default='0.1')
     headless = LaunchConfiguration('headless', default='true')
     navigation_stack_start_delay = LaunchConfiguration('navigation_stack_start_delay', default='3.0')
 
@@ -96,12 +103,10 @@ def generate_launch_description():
         'use_rviz': use_rviz,
         'namespace': '',
         'use_namespace': 'false',
-        # regulated 的 use_collision_monitor 现在也是状态模块总开关；状态模块已在
-        # 下面的 Node 里独立启动，这里必须关掉避免重复节点。速度门单独转发。
-        'use_collision_monitor': 'false',
+        # 状态链已拆到 obstacle_status.launch.py 单独启动，regulated 不再接受
+        # use_collision_monitor；速度门仍随本入口转发给规控。
         'use_collision_velocity_gate': use_collision_velocity_gate,
         'use_collision_visualization': use_collision_visualization,
-        'use_obstacle_status': 'false',
         'autostart': 'true',
         'use_respawn': 'False',
         'log_level': 'info',
@@ -137,6 +142,8 @@ def generate_launch_description():
         DeclareLaunchArgument('use_car_op_status_sim', default_value='true', description='With use_collision_monitor: start the default RobotMoveState source. It yields while another publisher on car_op_status_topic exists and resumes afterwards'),
         DeclareLaunchArgument('car_op_status_value', default_value='1', description='ooii: car_op_status_sim hold robot_move_state 0-8 (1 = moving forward; 7 = stationary)'),
         DeclareLaunchArgument('car_op_status_topic', default_value='/robot_move_state', description='ooii: byd_custom_msgs/RobotMoveState topic shared by the default source and car_op_zones'),
+        DeclareLaunchArgument('turn_w_threshold', default_value='0', description='Local kinematic refinement: |w_car|(rad/s) above this switches the collision frame to the in-place rotation circle (narrow-space turning); 0 disables (2026-12-30 默认关闭，恢复传 0.1)'),
+        DeclareLaunchArgument('back_v_threshold', default_value='0.1', description='Direction refinement: measured v_car < -this switches the "forward" command frame to the reversing frame (state2); 0 disables'),
         DeclareLaunchArgument('headless', default_value='true', description='Run only the Ignition Gazebo server by default; false enables Gazebo GUI'),
         DeclareLaunchArgument('navigation_stack_start_delay', default_value=navigation_stack_start_delay, description='Shared stack delay for sensors and external localization (s)'),
 
@@ -165,43 +172,28 @@ def generate_launch_description():
         Node(condition=IfCondition(use_gazebo), package='myworld_bringup', executable='odom_to_motion_state.py', name='odom_to_motion_state', output='screen', parameters=[{'use_sim_time': use_sim_time,
                 'input_topic': '/odometry',
                 'output_topic': '/motion_state'}]),
-        # 碰撞检测模块：use_collision_monitor 是总开关；模块只发状态，不改速度。
-        # use_obstacle_status 默认 true，决定是否启动 translator 输出枚举：
+        # 碰撞检测状态链（合并单进程 collision_state_generation）：独立 launch
+        # nav2_collision_monitor/obstacle_status.launch.py，本入口 include 复用。
+        # use_collision_monitor 是总开关（entry 默认 false）；模块只发状态，不改速度：
         # /collision_state (UInt8) 给 regulated，/obstacle_status_int (Int32) 给运控
-        # （见 nav2_collision_monitor/doc/OBSTACLE_STATUS.md）。
-        Node(condition=IfCondition(use_collision_monitor),
-             package='nav2_collision_monitor', executable='car_op_zones.py',
-             name='car_op_zones', output='screen',
-             parameters=[{'use_sim_time': use_sim_time}],
-             arguments=['--drive-monitor', '--frame-id', 'base_link', '--period', '0.1',
-                        '--profile', 'sim',
-                        # ooii: 新接口 RobotMoveState；话题由 car_op_status_topic 统一。
-                        '--op-topic', car_op_status_topic]),
-        # 默认状态源保住启动时的状态 0 边界框；它带 --yield-to-other-publishers，
-        # 窗口 4 再起 car_op_status_sim 时会自动让位，退出后恢复，
-        # 避免两个发布者同时发导致动态框跳闪。
-        Node(condition=IfCondition(PythonExpression([
-                 "'", use_collision_monitor, "'.lower() == 'true' and '",
-                 use_car_op_status_sim, "'.lower() == 'true'"])),
-             package='nav2_collision_monitor', executable='car_op_status_sim.py',
-             name='car_op_status_sim', output='screen',
-             parameters=[{'use_sim_time': use_sim_time}],
-             arguments=['--mode', 'hold', '--value', car_op_status_value,
-                        '--topic', car_op_status_topic,
-                        '--yield-to-other-publishers']),
-        Node(condition=IfCondition(PythonExpression([
-                 "'", use_collision_monitor, "'.lower() == 'true' and '",
-                 use_obstacle_status, "'.lower() == 'true'"])),
-             package='nav2_collision_monitor', executable='obstacle_status_translator.py',
-             name='obstacle_status_translator', output='screen',
-             parameters=[{'use_sim_time': use_sim_time}],
-             arguments=['--scan-topic', '/scan',
-                        '--stop-topic', '/car_op_zones/stop',
-                        '--slow-l2-topic', '/car_op_zones/slow_l2',
-                        '--slow-l1-topic', '/car_op_zones/slow_l1',
-                        '--zone-frame', 'base_link',
-                        '--profile', 'sim',
-                        '--no-passthrough']),
+        # （见 nav2_collision_monitor/doc/OBSTACLE_STATUS.md）。仿真传 sim 尺寸档与 /scan；
+        # 默认状态源自带 --yield-to-other-publishers，现场有 /robot_move_state 时自动让位。
+        GroupAction(scoped=True, actions=[IncludeLaunchDescription(
+            PythonLaunchDescriptionSource([
+                get_package_share_directory('nav2_collision_monitor'), '/launch/obstacle_status.launch.py']),
+            launch_arguments={
+                'use_collision_monitor': use_collision_monitor,
+                'use_obstacle_status': use_obstacle_status,
+                'use_car_op_status_sim': use_car_op_status_sim,
+                'car_op_status_value': car_op_status_value,
+                'car_op_status_topic': car_op_status_topic,
+                'scan_topic': '/scan',
+                'zone_frame': 'base_link',
+                'zones_profile': 'sim',
+                'turn_w_threshold': turn_w_threshold,
+                'back_v_threshold': back_v_threshold,
+                'use_sim_time': use_sim_time,
+            }.items())]),
         regulated_navigation,
 
         # 每次启动必定重定位：延迟后向外部定位发布初始位姿种子（模拟 RViz 手动

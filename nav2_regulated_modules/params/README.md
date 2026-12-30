@@ -28,7 +28,7 @@
 - 有效遥控取消当前导航，等待下游结束和停稳后接管。遥控断流后减速停车、释放控制权，继续导航需重新发送 Goal。
 - 固定路径和半自主单点导航分别通过各自的 Action 接收任务。
 - 统一入口强制选择 SmacLattice，覆盖共享 YAML 的 `autonomous_fixed_profile.planner: hybrid`。暂停恢复继续使用原冻结路径。
-- `use_collision_monitor` 控制状态检测链，`use_collision_velocity_gate` 控制最终速度门，两者默认 false。`enable_collision_state` 默认 true，控制下游消费状态。
+- 状态检测链由独立 launch `nav2_collision_monitor/obstacle_status.launch.py` 启动（默认开启，规控 launch 不再接受 `use_collision_monitor`）；myworld 入口通过 include 复用该 launch，其 `use_collision_monitor` 默认 false。`use_collision_velocity_gate` 控制最终速度门，默认 false。`enable_collision_state` 默认 true，控制下游消费状态。
 - 统一入口使用独立进程承载双执行通道，当前 `use_composition` 对此分支不起作用。
 
 实现见 [启动装配](nav2_regulated_modules/launch/regulated_modules.launch.py) 、[任务管理](nav2_regulated_modules/src/navigator_unified.cpp) 和 [底盘仲裁](nav2_regulated_modules/src/chassis_control_authority.cpp) 。
@@ -590,7 +590,7 @@ NavigationService 支持直线／三次贝塞尔；各段同向，方向 1 前�
 
 固定路径和半自主通道默认消费外部 collision 状态。状态 4／3／2 分别为任务速度上限的 100%／65%／35%，1／0 停止；首次从未收到消息按 4，收到后非法值或断流达到 0.5 秒停车。恢复 4 只解除限制，不创建任务或恢复已取消任务。后台遥控使用独立的原遥控 S 曲线，不经过导航碰撞速度门；交接／反馈失效使用保护性零速，不能据正常导航的平滑限制承诺该保护阶段的制动舒适性。
 
-直接规控和 myworld 入口的 `use_collision_monitor`（检测状态链）、`use_collision_velocity_gate`（速度门）均默认 false，二者独立；区域可视化本身不产生碰撞状态。启用检测链后，翻译器从雷达和动态区域生成 `/collision_state`，unified／fixed_path／autonomous_fixed 可按状态减速停车。Launch 的 enable_collision_state 默认 true 与独立 C++ 节点 collision_state_enabled 的回退 false 属于不同配置层。旧速度门命令须改用 `use_collision_velocity_gate:=true`；用法及雷达参数见[碰撞状态链说明](nav2_regulated_modules/README.md#collision-状态与-collision-monitor) 。
+检测状态链自 2026-12 起从规控 launch 拆出：唯一入口为独立 launch `nav2_collision_monitor/obstacle_status.launch.py`（默认开启），直接规控不再接受 `use_collision_monitor`；myworld 入口 include 该 launch，`use_collision_monitor`（默认 false）与 `use_collision_velocity_gate`（速度门，默认 false）仍独立。区域可视化本身不产生碰撞状态。启用检测链后，合并进程从雷达和动态区域生成 `/collision_state`，unified／fixed_path／autonomous_fixed 可按状态减速停车。Launch 的 enable_collision_state 默认 true 与独立 C++ 节点 collision_state_enabled 的回退 false 属于不同配置层。旧速度门命令须改用 `use_collision_velocity_gate:=true`；用法及雷达参数见[碰撞状态链说明](nav2_regulated_modules/README.md#collision-状态与-collision-monitor) 。
 
 - [规控完整说明](nav2_regulated_modules/README.md) ：模式、反馈、默认配置与门控状态表。
 - [50 Hz collision Action 例子](nav2_regulated_modules/tools/COLLISION_TEST.md) ：周期 4→3→2→1→0、1.5 m/s、往返倒车及结果分类。

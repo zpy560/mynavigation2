@@ -75,7 +75,8 @@ public:
    * @param  sensor_frame The frame of the origin of the sensor, can be left blank to be read from the messages
    * @param  tf_tolerance The amount of time to wait for a transform to be available when setting a new global frame
    */
-  ObservationBuffer( const nav2_util::LifecycleNode::WeakPtr & parent, std::string topic_name, double observation_keep_time, double expected_update_rate, double min_obstacle_height, double max_obstacle_height, double obstacle_max_range, double obstacle_min_range, double raytrace_max_range, double raytrace_min_range, tf2_ros::Buffer & tf2_buffer, std::string global_frame, std::string sensor_frame, tf2::Duration tf_tolerance);
+  // ooii: 末尾新增车体盒剔除参数（self_filter_*，第二组 box2 给机械臂用），不需要时连同 cpp 里的过滤一起删掉
+  ObservationBuffer( const nav2_util::LifecycleNode::WeakPtr & parent, std::string topic_name, double observation_keep_time, double expected_update_rate, double min_obstacle_height, double max_obstacle_height, double obstacle_max_range, double obstacle_min_range, double raytrace_max_range, double raytrace_min_range, tf2_ros::Buffer & tf2_buffer, std::string global_frame, std::string sensor_frame, tf2::Duration tf_tolerance, bool self_filter_enabled = false, std::string self_filter_frame = "base_link", double self_filter_min_x = -0.7, double self_filter_max_x = 0.7, double self_filter_min_y = -0.55, double self_filter_max_y = 0.55, double self_filter_min_z = -1.0, double self_filter_max_z = 0.9, bool self_filter_box2_enabled = false, std::string self_filter_box2_frame = "base_link", double self_filter_box2_min_x = 0.5, double self_filter_box2_max_x = 1.6, double self_filter_box2_min_y = -0.4, double self_filter_box2_max_y = 0.4, double self_filter_box2_min_z = 1.5, double self_filter_box2_max_z = 2.1);
 
   /**
    * @brief  Destructor... cleans up
@@ -140,6 +141,14 @@ private:
   std::recursive_mutex lock_;  ///< @brief A lock for accessing data in callbacks safely
   double obstacle_max_range_, obstacle_min_range_, raytrace_max_range_, raytrace_min_range_;
   tf2::Duration tf_tolerance_;
+  // ooii: 车体自身点云剔除（盒在 self_filter_frame_ 下定义，默认 base_link）
+  bool self_filter_enabled_;
+  std::string self_filter_frame_;
+  double self_filter_min_x_, self_filter_max_x_, self_filter_min_y_, self_filter_max_y_, self_filter_min_z_, self_filter_max_z_;
+  // ooii: 第二个盒（机械臂等伸到车体外的部件），同样在 self_filter_box2_frame_ 下定义
+  bool self_filter_box2_enabled_;
+  std::string self_filter_box2_frame_;
+  double self_filter_box2_min_x_, self_filter_box2_max_x_, self_filter_box2_min_y_, self_filter_box2_max_y_, self_filter_box2_min_z_, self_filter_box2_max_z_;
 };
 }  // namespace nav2_costmap_2d
 #endif  // NAV2_COSTMAP_2D__OBSERVATION_BUFFER_HPP_

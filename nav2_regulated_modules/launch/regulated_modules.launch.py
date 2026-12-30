@@ -443,16 +443,9 @@ def generate_launch_description():
     autostart = LaunchConfiguration('autostart')
     rviz_config_file = LaunchConfiguration('rviz_config_file')
     use_rviz = LaunchConfiguration('use_rviz')
-    # 与 entry.launch.py 相同的语义：use_collision_monitor 是碰撞检测模块总开关，
-    # 速度门由独立的 use_collision_velocity_gate 控制。
-    use_collision_monitor = LaunchConfiguration('use_collision_monitor', default='false')
-    use_obstacle_status = LaunchConfiguration('use_obstacle_status', default='true')
-    use_car_op_status_sim = LaunchConfiguration('use_car_op_status_sim', default='true')
-    # ooii: 新接口 RobotMoveState（uint8 九值 0–8）；默认 1 = 正走（设计态 1 空载正走）。
-    car_op_status_value = LaunchConfiguration('car_op_status_value', default='1')
-    car_op_status_topic = LaunchConfiguration('car_op_status_topic', default='/robot_move_state')
-    scan_topic = LaunchConfiguration('scan_topic', default='/c200_lidar_node/scan')
-    zone_frame = LaunchConfiguration('zone_frame', default='base_link')
+    # 碰撞检测状态链（car_op_zones / 默认状态源 / translator）已拆分到独立 launch：
+    # ros2 launch nav2_collision_monitor obstacle_status.launch.py
+    # 本文件只保留速度门开关 use_collision_velocity_gate（需插入各通道速度链，无法独立启动）。
     legacy_velocity_logging = PythonExpression([
         "'", LaunchConfiguration('enable_legacy_velocity_logs'), "'.lower() == 'true' or '",
         LaunchConfiguration('enable_velocity_diagnostics'), "'.lower() != 'true'"])
@@ -515,49 +508,12 @@ def generate_launch_description():
 
     declare_rviz_config_file_cmd = DeclareLaunchArgument('rviz_config_file', default_value=os.path.join(bringup_dir,'rviz','unified.rviz'))
     declare_use_rviz_cmd = DeclareLaunchArgument('use_rviz',default_value='false')
-    # 碰撞检测模块总开关：与 entry.launch.py 一致，只发状态、不改速度。
-    declare_use_collision_monitor_cmd = DeclareLaunchArgument(
-        'use_collision_monitor',
-        default_value='false',
-        description='Start the collision detection module (dynamic zones + default status source + translator when use_obstacle_status). Status only; never changes velocity')
-
-    # 独立的速度门开关；与状态模块互不影响，可单独或同时启用。
+    # 独立的速度门开关；速度门需要改写各执行通道的 cmd_vel 路由，只能随本 launch 启动。
+    # 检测状态链请单独启动 nav2_collision_monitor/launch/obstacle_status.launch.py。
     declare_use_collision_velocity_gate_cmd = DeclareLaunchArgument(
         'use_collision_velocity_gate',
         default_value='false',
         description='Start the Nav2 collision_monitor velocity gate and insert it into the velocity chain')
-
-    # 枚举输出开关：只在模块开启时决定是否启动 translator。
-    declare_use_obstacle_status_cmd = DeclareLaunchArgument(
-        'use_obstacle_status',
-        default_value='true',
-        description='With use_collision_monitor: start obstacle_status_translator and publish /collision_state + /obstacle_status_int; it never publishes /cmd_vel')
-
-    # 默认 RobotMoveState 状态源；其它发布者出现时自动让位。
-    declare_use_car_op_status_sim_cmd = DeclareLaunchArgument(
-        'use_car_op_status_sim',
-        default_value='true',
-        description='With use_collision_monitor: start the default RobotMoveState source; it yields while another publisher exists')
-
-    declare_car_op_status_value_cmd = DeclareLaunchArgument(
-        'car_op_status_value',
-        default_value='1',
-        description='ooii: default source robot_move_state 0-8 (1 = moving forward; 7 = stationary)')
-
-    declare_car_op_status_topic_cmd = DeclareLaunchArgument(
-        'car_op_status_topic',
-        default_value='/robot_move_state',
-        description='ooii: byd_custom_msgs/RobotMoveState topic shared by the default source and car_op_zones')
-
-    declare_scan_topic_cmd = DeclareLaunchArgument(
-        'scan_topic',
-        default_value='/c200_lidar_node/scan',
-        description='Laser scan topic used by the status module translator')
-
-    declare_zone_frame_cmd = DeclareLaunchArgument(
-        'zone_frame',
-        default_value='base_link',
-        description='Frame the dynamic zones and scan are projected into')
 
     # 默认启动碰撞区域 Marker 可视化，仍可通过启动参数关闭。
     declare_use_collision_visualization_cmd = DeclareLaunchArgument(
@@ -599,48 +555,6 @@ def generate_launch_description():
         default_value='120.0',
         description='Maximum stationary time allowed in fixed_path mode')
 
-    status_nodes = [
-        Node(
-            condition=IfCondition(use_collision_monitor),
-            package='nav2_collision_monitor',
-            executable='car_op_zones.py',
-            name='car_op_zones',
-            output='screen',
-            parameters=[{'use_sim_time': use_sim_time}],
-            # 实车入口固定用实车尺寸档（1.2 × 0.8 m）；仿真入口传 --profile sim。
-            arguments=['--drive-monitor', '--frame-id', zone_frame, '--period', '0.1',
-                       '--profile', 'real',
-                       # ooii: 新接口 RobotMoveState；话题由 car_op_status_topic 统一。
-                       '--op-topic', car_op_status_topic]),
-        Node(
-            condition=IfCondition(PythonExpression([
-                "'", use_collision_monitor, "'.lower() == 'true' and '",
-                use_car_op_status_sim, "'.lower() == 'true'"])),
-            package='nav2_collision_monitor',
-            executable='car_op_status_sim.py',
-            name='car_op_status_sim',
-            output='screen',
-            parameters=[{'use_sim_time': use_sim_time}],
-            arguments=['--mode', 'hold', '--value', car_op_status_value,
-                       '--topic', car_op_status_topic, '--yield-to-other-publishers']),
-        Node(
-            condition=IfCondition(PythonExpression([
-                "'", use_collision_monitor, "'.lower() == 'true' and '",
-                use_obstacle_status, "'.lower() == 'true'"])),
-            package='nav2_collision_monitor',
-            executable='obstacle_status_translator.py',
-            name='obstacle_status_translator',
-            output='screen',
-            parameters=[{'use_sim_time': use_sim_time}],
-            arguments=['--scan-topic', scan_topic,
-                       '--stop-topic', '/car_op_zones/stop',
-                       '--slow-l2-topic', '/car_op_zones/slow_l2',
-                       '--slow-l1-topic', '/car_op_zones/slow_l1',
-                       '--zone-frame', zone_frame,
-                       # 与上面的 car_op_zones 同档；用于屏蔽雷达扫到的自身车体。
-                       '--profile', 'real',
-                       '--no-passthrough']),
-    ]
     panel_remaps = [
         (old + '/' + service, new + '/' + service)
         for old, new in [('lifecycle_manager_navigation', 'lifecycle_manager_navigator'),
@@ -683,14 +597,7 @@ def generate_launch_description():
                                        description='Override navigator path smoothing; empty uses parameter YAML'))
     ld.add_action(declare_rviz_config_file_cmd)
     ld.add_action(declare_use_rviz_cmd)
-    ld.add_action(declare_use_collision_monitor_cmd)
     ld.add_action(declare_use_collision_velocity_gate_cmd)
-    ld.add_action(declare_use_obstacle_status_cmd)
-    ld.add_action(declare_use_car_op_status_sim_cmd)
-    ld.add_action(declare_car_op_status_value_cmd)
-    ld.add_action(declare_car_op_status_topic_cmd)   # ooii: RobotMoveState 话题
-    ld.add_action(declare_scan_topic_cmd)
-    ld.add_action(declare_zone_frame_cmd)
     ld.add_action(declare_use_collision_visualization_cmd)
     ld.add_action(declare_autostart_cmd)
     ld.add_action(declare_use_respawn_cmd)
@@ -700,6 +607,4 @@ def generate_launch_description():
     ld.add_action(declare_enable_localization_jump_detection_cmd)
     ld.add_action(declare_fixed_path_progress_timeout_cmd)
     ld.add_action(OpaqueFunction(function=launch_unified, kwargs={'rewrites':param_substitutions,'rviz':rviz_cmd}))
-    for node in status_nodes:
-        ld.add_action(node)
     return ld
