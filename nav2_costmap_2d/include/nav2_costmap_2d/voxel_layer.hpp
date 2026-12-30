@@ -136,6 +136,8 @@ protected:
   nav2_voxel_grid::VoxelGrid voxel_grid_;
   double z_resolution_, origin_z_;
   int unknown_threshold_, mark_threshold_, size_z_;
+  // ooii: 每个更新周期清空体素层再重建（消除射线清不到的残留体素，如行人拖影）
+  bool clear_each_update_;
   rclcpp_lifecycle::LifecyclePublisher<sensor_msgs::msg::PointCloud2>::SharedPtr clearing_endpoints_pub_;
 
   /**

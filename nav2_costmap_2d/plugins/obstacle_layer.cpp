@@ -150,6 +150,13 @@ void ObstacleLayer::onInitialize() {
     double observation_keep_time, expected_update_rate, min_obstacle_height, max_obstacle_height;
     std::string topic, sensor_frame, data_type;
     bool inf_is_valid, clearing, marking;
+    // ooii: 车体盒剔除参数（默认关闭），box2 给伸到车体外的机械臂用
+    bool self_filter_enabled;
+    std::string self_filter_frame;
+    double self_filter_min_x, self_filter_max_x, self_filter_min_y, self_filter_max_y, self_filter_min_z, self_filter_max_z;
+    bool self_filter_box2_enabled;
+    std::string self_filter_box2_frame;
+    double self_filter_box2_min_x, self_filter_box2_max_x, self_filter_box2_min_y, self_filter_box2_max_y, self_filter_box2_min_z, self_filter_box2_max_z;
 
     declareParameter(source + "." + "topic", rclcpp::ParameterValue(source));
     declareParameter(source + "." + "sensor_frame", rclcpp::ParameterValue(std::string("")));
@@ -165,6 +172,24 @@ void ObstacleLayer::onInitialize() {
     declareParameter(source + "." + "obstacle_min_range", rclcpp::ParameterValue(0.0));
     declareParameter(source + "." + "raytrace_max_range", rclcpp::ParameterValue(3.0));
     declareParameter(source + "." + "raytrace_min_range", rclcpp::ParameterValue(0.0));
+    // ooii: 车体盒剔除参数（盒在 self_filter_frame 坐标系下，默认 base_link）
+    declareParameter(source + "." + "self_filter_enabled", rclcpp::ParameterValue(false));
+    declareParameter(source + "." + "self_filter_frame", rclcpp::ParameterValue(std::string("base_link")));
+    declareParameter(source + "." + "self_filter_min_x", rclcpp::ParameterValue(-0.7));
+    declareParameter(source + "." + "self_filter_max_x", rclcpp::ParameterValue(0.7));
+    declareParameter(source + "." + "self_filter_min_y", rclcpp::ParameterValue(-0.55));
+    declareParameter(source + "." + "self_filter_max_y", rclcpp::ParameterValue(0.55));
+    declareParameter(source + "." + "self_filter_min_z", rclcpp::ParameterValue(-1.0));
+    declareParameter(source + "." + "self_filter_max_z", rclcpp::ParameterValue(0.9));
+    // ooii: 第二个盒（机械臂），默认前伸 0.5~1.6 m、高 1.5~2.1 m
+    declareParameter(source + "." + "self_filter_box2_enabled", rclcpp::ParameterValue(false));
+    declareParameter(source + "." + "self_filter_box2_frame", rclcpp::ParameterValue(std::string("base_link")));
+    declareParameter(source + "." + "self_filter_box2_min_x", rclcpp::ParameterValue(0.5));
+    declareParameter(source + "." + "self_filter_box2_max_x", rclcpp::ParameterValue(1.6));
+    declareParameter(source + "." + "self_filter_box2_min_y", rclcpp::ParameterValue(-0.4));
+    declareParameter(source + "." + "self_filter_box2_max_y", rclcpp::ParameterValue(0.4));
+    declareParameter(source + "." + "self_filter_box2_min_z", rclcpp::ParameterValue(1.5));
+    declareParameter(source + "." + "self_filter_box2_max_z", rclcpp::ParameterValue(2.1));
 
     node->get_parameter(name_ + "." + source + "." + "topic", topic);
     node->get_parameter(name_ + "." + source + "." + "sensor_frame", sensor_frame);
@@ -192,11 +217,30 @@ void ObstacleLayer::onInitialize() {
     node->get_parameter(name_ + "." + source + "." + "raytrace_min_range", raytrace_min_range);
     node->get_parameter(name_ + "." + source + "." + "raytrace_max_range", raytrace_max_range);
 
+    // ooii: 读取车体盒剔除参数
+    node->get_parameter(name_ + "." + source + "." + "self_filter_enabled", self_filter_enabled);
+    node->get_parameter(name_ + "." + source + "." + "self_filter_frame", self_filter_frame);
+    node->get_parameter(name_ + "." + source + "." + "self_filter_min_x", self_filter_min_x);
+    node->get_parameter(name_ + "." + source + "." + "self_filter_max_x", self_filter_max_x);
+    node->get_parameter(name_ + "." + source + "." + "self_filter_min_y", self_filter_min_y);
+    node->get_parameter(name_ + "." + source + "." + "self_filter_max_y", self_filter_max_y);
+    node->get_parameter(name_ + "." + source + "." + "self_filter_min_z", self_filter_min_z);
+    node->get_parameter(name_ + "." + source + "." + "self_filter_max_z", self_filter_max_z);
+    // ooii: 读取机械臂盒参数
+    node->get_parameter(name_ + "." + source + "." + "self_filter_box2_enabled", self_filter_box2_enabled);
+    node->get_parameter(name_ + "." + source + "." + "self_filter_box2_frame", self_filter_box2_frame);
+    node->get_parameter(name_ + "." + source + "." + "self_filter_box2_min_x", self_filter_box2_min_x);
+    node->get_parameter(name_ + "." + source + "." + "self_filter_box2_max_x", self_filter_box2_max_x);
+    node->get_parameter(name_ + "." + source + "." + "self_filter_box2_min_y", self_filter_box2_min_y);
+    node->get_parameter(name_ + "." + source + "." + "self_filter_box2_max_y", self_filter_box2_max_y);
+    node->get_parameter(name_ + "." + source + "." + "self_filter_box2_min_z", self_filter_box2_min_z);
+    node->get_parameter(name_ + "." + source + "." + "self_filter_box2_max_z", self_filter_box2_max_z);
+
 
     RCLCPP_DEBUG( logger_, "Creating an observation buffer for source %s, topic %s, frame %s", source.c_str(), topic.c_str(), sensor_frame.c_str());
 
     // create an observation buffer
-    observation_buffers_.push_back( std::shared_ptr<ObservationBuffer >( new ObservationBuffer( node, topic, observation_keep_time, expected_update_rate, min_obstacle_height, max_obstacle_height, obstacle_max_range, obstacle_min_range, raytrace_max_range, raytrace_min_range, *tf_, global_frame_, sensor_frame, tf2::durationFromSec(transform_tolerance))));
+    observation_buffers_.push_back( std::shared_ptr<ObservationBuffer >( new ObservationBuffer( node, topic, observation_keep_time, expected_update_rate, min_obstacle_height, max_obstacle_height, obstacle_max_range, obstacle_min_range, raytrace_max_range, raytrace_min_range, *tf_, global_frame_, sensor_frame, tf2::durationFromSec(transform_tolerance), self_filter_enabled, self_filter_frame, self_filter_min_x, self_filter_max_x, self_filter_min_y, self_filter_max_y, self_filter_min_z, self_filter_max_z, self_filter_box2_enabled, self_filter_box2_frame, self_filter_box2_min_x, self_filter_box2_max_x, self_filter_box2_min_y, self_filter_box2_max_y, self_filter_box2_min_z, self_filter_box2_max_z)));  // ooii: 末尾为车体盒/机械臂盒剔除参数
 
     // check if we'll add this buffer to our marking observation buffers
     if (marking) {

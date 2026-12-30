@@ -69,6 +69,8 @@ void VoxelLayer::onInitialize() {
   declareParameter("mark_threshold", rclcpp::ParameterValue(0));
   declareParameter("combination_method", rclcpp::ParameterValue(1));
   declareParameter("publish_voxel_map", rclcpp::ParameterValue(false));
+  // ooii: 每周期重建开关（默认关闭，保持官方行为）
+  declareParameter("clear_each_update", rclcpp::ParameterValue(false));
 
   auto node = node_.lock();
   if (!node) {
@@ -85,6 +87,8 @@ void VoxelLayer::onInitialize() {
   node->get_parameter(name_ + "." + "mark_threshold", mark_threshold_);
   node->get_parameter(name_ + "." + "combination_method", combination_method_);
   node->get_parameter(name_ + "." + "publish_voxel_map", publish_voxel_);
+  // ooii
+  node->get_parameter(name_ + "." + "clear_each_update", clear_each_update_);
 
   auto custom_qos = rclcpp::QoS(rclcpp::KeepLast(1)).transient_local().reliable();
 
@@ -139,6 +143,15 @@ void VoxelLayer::updateBounds( double robot_x, double robot_y, double robot_yaw,
     return;
   }
   useExtraBounds(min_x, min_y, max_x, max_y);
+
+  // ooii: 每个更新周期重建体素层（costmap_ + voxel_grid_），只保留本周期传感器观测到的障碍。
+  // 原因：射线清障只能清掉"射线正好穿过"的体素，无回波方向或射线覆盖不到的体素（如行人下半身、
+  // 2D scan 平面）会一直保留；mark_threshold=0 时列内哪怕剩 1 个体素，2D 栅格仍是致命障碍。
+  // 观测持久化为 0，缓冲里始终是最新一帧，重建后重新 raytrace/mark 即可。
+  // 不需要时删除本段、参数声明/读取和 voxel_layer.hpp 里的成员 clear_each_update_。
+  if (clear_each_update_) {
+    resetMaps();
+  }
 
   bool current = true;
   std::vector<Observation> observations, clearing_observations;
@@ -301,31 +314,52 @@ void VoxelLayer::raytraceFreespace( const Observation & clearing_observation, do
     double b = wpy - oy;
     double c = wpz - oz;
     double t = 1.0;
+    // ooii: 记录端点是否被截断到地图边界（上游修复，解决动态障碍拖影残留）
+    bool wp_outside = false;
 
     // we can only raytrace to a maximum z height
     if (wpz > map_end_z) {
       // we know we want the vector's z value to be max_z
       t = std::max(0.0, std::min(t, (map_end_z - 0.01 - oz) / c));
+      wp_outside = true;  // ooii
     } else if (wpz < origin_z_) {
       // and we can only raytrace down to the floor
       // we know we want the vector's z value to be 0.0
       t = std::min(t, (origin_z_ - oz) / c);
+      wp_outside = true;  // ooii
     }
 
     // the minimum value to raytrace from is the origin
     if (wpx < origin_x_) {
       t = std::min(t, (origin_x_ - ox) / a);
+      wp_outside = true;  // ooii
     }
     if (wpy < origin_y_) {
       t = std::min(t, (origin_y_ - oy) / b);
+      wp_outside = true;  // ooii
     }
 
     // the maximum value to raytrace to is the end of the map
     if (wpx > map_end_x) {
       t = std::min(t, (map_end_x - ox) / a);
+      wp_outside = true;  // ooii
     }
     if (wpy > map_end_y) {
       t = std::min(t, (map_end_y - oy) / b);
+      wp_outside = true;  // ooii
+    }
+
+    // ooii: 上游修复。端点被截断到地图边界时，wpx/wpy 恰好等于 map_end，
+    // worldToMap3DFloat 因浮点误差判为越界（mx == size_x_），整条清障射线被跳过，
+    // 行人等动态障碍的拖影就永远留在体素里。这里把 t 向传感器方向内缩一个极小量。
+    // 不需要时删除本段并把上面 6 处 wp_outside = true 一起删掉。
+    constexpr double wp_epsilon = 1e-5;
+    if (wp_outside) {
+      if (t > 0.0) {
+        t -= wp_epsilon;
+      } else if (t < 0.0) {
+        t += wp_epsilon;
+      }
     }
 
     wpx = ox + a * t;

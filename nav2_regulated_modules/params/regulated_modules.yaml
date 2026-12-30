@@ -1207,7 +1207,11 @@ local_costmap:
       # 机器人几何轮廓顶点，坐标单位米。
       footprint: "[[0.6, 0.4], [0.6, -0.4], [-0.6, -0.4], [-0.6, 0.4]]"
       # 代价地图图层插件列表。
+      # ooii: 试验方案切换（同一时间只能启用一个障碍层，否则两个层的 lethal 无法互相清掉）：
+      #   方案 A/B（本仓库 voxel_layer，持久化/非持久化由 clear_each_update 控制）：
       plugins: ["voxel_layer", "inflation_layer"]
+      #   方案 C（Spatio-Temporal Voxel Layer，需先编译，见下方注释块）：
+      # plugins: ["stvl_layer", "inflation_layer"]
       # 三维体素障碍层；将传感器观测投影到局部代价地图。
       voxel_layer:
         # 该实例加载的插件类名。
@@ -1221,15 +1225,63 @@ local_costmap:
         # 体素地图 z 轴起点，单位米。
         origin_z: 0.0
         # 体素 z 方向分辨率，单位米。
-        z_resolution: 0.05
+        # ooii: 体素网格的 z 范围必须包含传感器原点 z（3D 雷达在 1.8 m 高），
+        # 否则 raytraceFreespace 会因起点越界直接 return，3D 雷达永远不执行清障，
+        # 行人等动态障碍的拖影就永远留着。VOXEL_BITS=16，z_voxels 最大只能是 16。
+        # 0.125 × 16 = 2.0 m，覆盖 0~2.0 m。
+        z_resolution: 0.125
         # 体素 z 方向格数。
         z_voxels: 16
         # 可标记障碍的最高高度，单位米。
         max_obstacle_height: 2.0
         # 体素列标记为障碍的阈值。
+        # 注意：1 会让"只有一层被标记"的列（如 z≈0 的 2D scan）不被置为 lethal。
         mark_threshold: 0
+        # ooii: 非持久化开关（试验方案 A/B）：
+        #   true  = 每个更新周期清空体素层再重建 = ROS1 nonpersistent_voxel_layer 的行为；
+        #   false = 官方 VoxelLayer 持久化 + 射线清障行为。
+        # 原理：每周期清空后只保留当前帧观测到的障碍，无回波方向上清不掉的残留（行人拖影）不会保留。
+        # 代价：障碍物必须持续被当前帧观测到才保留（360° 雷达 + 5 Hz 更新下无影响）。
+        clear_each_update: true
+        # ooii: nonpersistent_voxel_layer 在 Nav2 没有官方 ROS2 包，其唯一行为差异就是
+        # "每个 update 重置体素网格"，与上面的 clear_each_update: true 等价，无需额外安装包。
         # 碰撞监控或代价地图使用的传感器名称。
-        observation_sources: scan
+        observation_sources: scan lidar3d
+        # ooii: 3D 雷达点云体素源。播原始包（已注入 TF）时用
+        # ooii: /lidar_front/points；只播转换包时改成 /lidar_front/points_map。
+        lidar3d:
+          topic: /sensor/lidar/merge/pointcloud #/lidar_front/points
+          data_type: "PointCloud2"
+          sensor_frame:  "" #base_link # 关键：使用 header 中的 frame_default，走 TF
+          marking: true
+          clearing: true
+          # ooii: 下限 0.30 滤掉近地面噪声；0.10 会把地面波纹带进代价地图。
+          min_obstacle_height: 0.30
+          max_obstacle_height: 2.0
+          obstacle_max_range: 8.0
+          raytrace_max_range: 10.0
+          raytrace_min_range: 0.0
+          obstacle_min_range: 0.0
+          # ooii: 车体盒剔除，只删 base_link 盒内的自车点，盒外真实障碍/固定高度结构不受影响。
+          # 参数直接写在本数据源下（不加 lidar3d. 前缀），与 topic、min_obstacle_height 同级。
+          self_filter_enabled: true
+          self_filter_frame: base_link
+          self_filter_min_x: -0.6
+          self_filter_max_x: 0.6
+          self_filter_min_y: -0.5
+          self_filter_max_y: 0.5
+          self_filter_min_z: -1.0
+          self_filter_max_z: 2.5
+          # ooii: 机械臂盒（第二个盒）。机械臂在 base_link 下伸出车体，约 1.8 m 高，
+          # 覆盖其前伸范围与高度，只删机械臂自身的点云。范围按实际机械臂尺寸调整。
+          self_filter_box2_enabled: true
+          self_filter_box2_frame: base_link
+          self_filter_box2_min_x: 0.5
+          self_filter_box2_max_x: 0.9
+          self_filter_box2_min_y: -0.6
+          self_filter_box2_max_y: 0.6
+          self_filter_box2_min_z: 1.5
+          self_filter_box2_max_z: 2.1
         # 激光扫描数据源实例。
         scan:
           # 该数据源订阅的话题。
@@ -1249,7 +1301,58 @@ local_costmap:
           # 障碍标记最大距离，单位米。
           obstacle_max_range: 2.5
           # 障碍标记最小距离，单位米。
-          obstacle_min_range: 0.0
+          obstacle_min_range: 0.9
+      # ===== ooii: 试验方案 C —— Spatio-Temporal Voxel Layer（STVL）= 整块注释，需要时取消注释 =====
+      # 安装/编译（Humble）：
+      #   sudo apt install libopenvdb-dev libeigen3-dev libpcl-dev
+      #   cd ~/nav2_ws/src
+      #   git clone -b ros2 https://github.com/SteveMacenski/spatio_temporal_voxel_layer.git
+      #   cd ~/nav2_ws && colcon build --packages-select spatio_temporal_voxel_layer
+      # 启用：把本文件上方的 plugins 一行切换成 ["stvl_layer", "inflation_layer"]。
+      # 注意：
+      #   1) 本仓库加在 nav2_costmap_2d 里的 self_filter_*（车体盒/机械臂盒）只对 voxel_layer 生效，
+      #      STVL 用自己的观测缓冲，不会执行这两个盒剔除。试验时用 lidar3d.max_obstacle_height: 1.5
+      #      避开 1.8 m 高的机械臂（代价：同时过滤掉 1.5 m 以上的真实障碍）。
+      #   2) voxel_decay 单位秒，decay_model: 0=线性、1=指数、2=持久（持久等同于完全不老化）。
+      #      行人拖影试验建议先取 voxel_decay: 2.0 ~ 3.0、decay_model: 0。
+      #   3) STVL 参数都挂在实例名 stvl_layer 下，与行为对照的参数尽量和 voxel_layer 保持一致。
+      # stvl_layer:
+      #   plugin: "spatio_temporal_voxel_layer/SpatioTemporalVoxelLayer"
+      #   enabled: true
+      #   # 体素边长，米。0.05 与代价地图分辨率一致。
+      #   voxel_size: 0.05
+      #   # 体素老化时间，秒；配合 decay_model 决定残留多久被自动清掉。
+      #   voxel_decay: 3.0
+      #   decay_model: 0
+      #   # 是否使用机器人轮廓清除障碍。
+      #   footprint_clearing_enabled: true
+      #   # 是否发布体素地图供调试。
+      #   publish_voxel_map: true
+      #   observation_sources: scan lidar3d
+      #   lidar3d:
+      #     topic: /sensor/lidar/merge/pointcloud
+      #     data_type: "PointCloud2"
+      #     marking: true
+      #     clearing: true
+      #     min_obstacle_height: 0.30
+      #     # 试验期设为 1.5 以避开机械臂（STVL 不执行 self_filter_box2）。
+      #     max_obstacle_height: 1.5
+      #     obstacle_max_range: 8.0
+      #     obstacle_min_range: 0.0
+      #     raytrace_max_range: 8.0
+      #     raytrace_min_range: 0.0
+      #   scan:
+      #     topic: /c200_lidar_node/scan
+      #     data_type: "LaserScan"
+      #     marking: true
+      #     clearing: true
+      #     min_obstacle_height: 0.0
+      #     max_obstacle_height: 2.0
+      #     obstacle_max_range: 2.5
+      #     obstacle_min_range: 0.9
+      #     raytrace_max_range: 3.0
+      #     raytrace_min_range: 0.0
+      # ===== ooii: STVL 试验块结束 =====
       # 障碍膨胀层；依据膨胀半径生成周边代价。
       inflation_layer:
         # 该实例加载的插件类名。
@@ -1284,7 +1387,11 @@ global_costmap:
       # 是否保留未知栅格状态。
       track_unknown_space: true
       # 代价地图图层插件列表。
-      plugins: ["static_layer", "obstacle_layer", "inflation_layer"]
+      # ooii: 全局代价地图只保留静态地图层+膨胀层，不再用传感器实时标记障碍；
+      # 动态障碍只由局部代价地图（voxel_layer）处理。
+      plugins: ["static_layer", "inflation_layer"]
+      # ooii: 下面的 obstacle_layer 配置已不再被加载，保留仅为方便日后恢复。
+      # 恢复方法：把上方 plugins 改回 ["static_layer", "obstacle_layer", "inflation_layer"]。
       # 静态地图图层；接收地图服务发布的数据。
       static_layer:
         # 该实例加载的插件类名。

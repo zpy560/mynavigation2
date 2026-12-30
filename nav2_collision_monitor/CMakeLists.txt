@@ -101,17 +101,17 @@ install(DIRECTORY include/
 install(DIRECTORY launch DESTINATION share/${PROJECT_NAME})
 install(DIRECTORY params DESTINATION share/${PROJECT_NAME})
 
-# 避障状态链：由 launch/obstacle_status.launch.py 以 ros2 run 方式启动。
+# 避障状态链：合并为单进程，由 launch 以 ros2 run 方式启动。
+# gen_zones.py（设计几何/数据）与 spec_table 对照表随脚本一并安装到同目录 lib/<pkg>，
+# 合并脚本直接在当前目录读取 gen_zones.py，不依赖 share 相对层级。
+# SVG 画图独立在 gen_zones_render.py（from gen_zones import * 引用同目录几何）。
 install(PROGRAMS
-  tools/car_op_status_sim.py
-  tools/car_op_zones.py
-  tools/obstacle_status_translator.py
+  tools/collision_state_generation.py
+  tools/gen_zones.py
+  tools/gen_zones_render.py
+  tools/spec_table.md
+  tools/spec_table_real.md
   DESTINATION lib/${PROJECT_NAME})
-
-# car_op_zones.py 直接读取设计数据，不在脚本里重抄数值。
-install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../doc/collision_zones/
-  DESTINATION share/${PROJECT_NAME}/collision_zones
-  FILES_MATCHING PATTERN "gen_zones.py" PATTERN "spec_table*.md")
 
 ### Testing ###
 

@@ -1,327 +1,28 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""为 9 种运动状态生成 collision_monitor 三级避障边界示意图 (SVG)，纯标准库。
+"""9 种运动状态的三级避障边界示意图 (SVG) —— 画图代码与自检，纯标准库。
 
-索引约定（全文件统一，最容易搞反的地方）：
-    state["layers"][tier]  ->  (L3, L2, L1)   三元素，由内到外
-    state["layers"][tier][lv] :  lv=0 -> L3 停止(最内)
-                                 lv=1 -> L2 减速(中间)
-                                 lv=2 -> L1 预警(最外)
-    颜色           : L1 绿 #43a047 / L2 橙 #fb8c00 / L3 红 #e53935
+几何/数据全部来自同目录 gen_zones.py（`from gen_zones import *`）：
+STATES / apply_profile / shape_pts / rect_pts / circle_pts / fmt / clearance /
+robot_edge / OUT / 尺寸常量等。
+
+运行本文件（python3 gen_zones_render.py）会：
+    1. 对 sim / real 两套尺寸各做一次 self_check() 并生成 spec_table*.md
+    2. 按仿真档生成 00_overview.svg 与各状态 <no>_<key>.svg，写到 OUT(=tools/)
+
+说明：画图与自检此前包在 gen_zones.py 的 `if False:` 字符串内（等同注释，可逆），
+现抽出成独立文件，gen_zones.py 只保留避障运行要的几何/数据与 shape_pts。
 """
 
 import html
 import math
 import os
 
-OUT = os.path.dirname(os.path.abspath(__file__))
+from gen_zones import *  # noqa: F401,F403  —— 几何/数据/形状工具全部从 gen_zones 拿
 
-# ---------------- 尺寸档位 ----------------
-# sim ：与仿真模型 myworld_bringup/models/myworld2/models/diffbot/model.sdf 一致（0.52 × 0.36 m）
-# real：实车 footprint [[±0.6, ±0.4]]（1.2 × 0.8 m）；载货外廓取 max(货框, 车体)
-PROFILES = {
-    "sim": dict(R_F=0.26, R_B=0.26, R_S=0.18, C_F=0.60, C_B=0.35, C_S=0.35),
-    "real": dict(R_F=0.60, R_B=0.60, R_S=0.45, C_F=0.60, C_B=0.60, C_S=0.40),
-}
-
-# ---------------- 默认（仿真）尺寸 ----------------
-_SIM = PROFILES["sim"]
-R_F, R_B, R_S = _SIM["R_F"], _SIM["R_B"], _SIM["R_S"]   # 车体半长(前) / 半长(后) / 半宽
-C_F, C_B, C_S = _SIM["C_F"], _SIM["C_B"], _SIM["C_S"]   # 货框/载货态外廓: 前行 / 后行 / 半宽
-CARGO_R = math.hypot(C_F, C_S)     # 货框外接半径 0.694
-BODY_R = math.hypot(R_F, R_S)      # 车体半对角线 0.316
-
-
-# ---------------- 净空（clearance）唯一出处 ----------------
-# 全文件的距离数字都从这里取：净空 = 边界 − 机器人外缘（载货时算到货框外缘）。
-EDGE_IDLE = (R_F, R_B, R_S)        # 空载：车体 行进向 / 反向 / 侧向 外缘
-EDGE_CARGO = (C_F, C_B, C_S)       # 载货：货框外缘（比车体大）
-
-
-def fmt(v):
-    return f"{v:.2f}"
-
-
-def cl_rect(layers, tier, lv, edge=None):
-    """矩形状态净空三元组 (行进向, 反向, 侧向)。layers 结构与 state["layers"] 相同。"""
-    if edge is None:          # 调用时取当前档位的基准，不能在 def 时绑定
-        edge = EDGE_IDLE
-    return tuple(layers[tier][lv][i] - edge[i] for i in range(3))
-
-
-def cl_rect_str(layers, tier, lv, edge=None):
-    """矩形状态净空三元组拼成 "0.30 / 0.15 / 0.10" """
-    return " / ".join(fmt(v) for v in cl_rect(layers, tier, lv, edge))
-
-
-def cl_circle(layers, tier, lv, edge=None):
-    """圆形状态净空（标量）"""
-    if edge is None:          # 调用时取当前档位的车体半对角线
-        edge = BODY_R
-    return layers[tier][lv] - edge
-
-
-def robot_edge(state, axis):
-    """该方向上机器人本体（载货时含货框）最外缘到中心的距离。
-    axis: 0=行进向 1=反向 2=侧向；圆形状态用车体半对角线 / 货框外接半径。"""
-    if state["kind"] == "circle":
-        return CARGO_R if state.get("cargo") else BODY_R
-    return (C_F, C_B, C_S)[axis] if state.get("cargo") else (R_F, R_B, R_S)[axis]
-
-
-def clearance(state, tier, lv, axis):
-    """边界到机器人外缘的净空（m）。可为 0（边界与货框齐平）；屏蔽方向不适用。"""
-    if state["kind"] == "circle":
-        return state["layers"][tier][lv] - robot_edge(state, axis)
-    return state["layers"][tier][lv][axis] - robot_edge(state, axis)
-
-
-def cl(state, tier, lv, axis):
-    """净空数值串"""
-    return fmt(clearance(state, tier, lv, axis))
-
-
-def cl_tri(state, tier, lv):
-    """矩形状态：行进向 / 反向 / 侧向 三个净空拼成 "0.30 / 0.15 / 0.10" """
-    return " / ".join(cl(state, tier, lv, i) for i in range(3))
-
-# ---------------- 分dang间隙律 ----------------
-_dF = (0.0, 0.15, 0.30, 0.50)
-_dB = (0.0, 0.03, 0.06, 0.10)
-_dS = (0.0, 0.03, 0.06, 0.10)
-
-
-def _front(F0, k):
-    g1, g2 = 0.50 - 0.033 * k, 0.70 - 0.033 * k
-    a = F0 + _dF[k]
-    return a, a + g1, a + g1 + g2
-
-
-def _rear(B0, k):
-    g1, g2 = 0.15 - 0.017 * k, 0.30 - 0.017 * k
-    a = B0 + _dB[k]
-    return a, a + g1, a + g1 + g2
-
-
-def _side(S0, k):
-    g1, g2 = 0.10 - 0.007 * k, 0.15 - 0.010 * k
-    a = S0 + _dS[k]
-    return a, a + g1, a + g1 + g2
-
-
-def rect_layers(F0, B0, S0, tiers=4):
-    """-> [tier][lv] 每层 (F, B, S)，lv 序 L3, L2, L1"""
-    return [tuple(zip(_front(F0, k), _rear(B0, k), _side(S0, k))) for k in range(tiers)]
-
-
-def micro_layers(F0, B0, S0):
-    """抓料/微小场景：间隙比主律更小，预警层不外扩，单档"""
-    l3 = (F0, B0, S0)
-    l2 = (F0 + 0.08, B0 + 0.05, S0 + 0.05)
-    l1 = (F0 + 0.20, B0 + 0.14, S0 + 0.12)
-    return [(l3, l2, l1)]
-
-def static_layers():
-    """静止态：单档微小矩形。基准 = 当前档车体外缘 + (前 0.08 / 后 0.05 / 侧 0.05) 净空，
-    故 sim / real 两档共用同一份净空；无参调用，apply_profile 亦如此。"""
-    return micro_layers(R_F + 0.08, R_B + 0.05, R_S + 0.05)
-
-
-def circle_layers(R3, n=1):
-    """n=1 单档; n>1 按档给不同基准半径"""
-    return [(r, r + 0.10, r + 0.25) for r in ([R3] if n == 1 else R3)]
-
-
-def kill_front(layers):
-    """把前向压到 0（屏蔽前方）"""
-    return [tuple((0.0, b, s) for (_f, b, s) in t) for t in layers]
-
-
-def kill_rear(layers):
-    """把后向压到 0（屏蔽后方）"""
-    return [tuple((f, 0.0, s) for (f, _b, s) in t) for t in layers]
-
-
-# ---------------- 9 个状态 ----------------
-T_V4 = ("0.0–0.3", "0.3–0.6", "0.6–1.0", "1.0–3.0")
-T_W3 = ("0.5–1.0", "1.0–2.0", "2.0–5.0")
-
-IDLE_F_L = rect_layers(0.56, 0.41, 0.28)
-CARGO_L = rect_layers(0.80, 0.35, 0.45)
-GRAB_L = micro_layers(0.38, 0.30, 0.22)
-STATIC_L = static_layers()
-
-# 净空数值串，供各状态 notes 引用（空载行走 / 载货行走 / 抓料 / 圆环）
-_I3v, _I2v, _I1v = (cl_rect(IDLE_F_L, 0, lv) for lv in range(3))
-_C3v, _C2v, _C1v = (cl_rect(CARGO_L, 0, lv, EDGE_CARGO) for lv in range(3))
-_G3v, _G1v = cl_rect(GRAB_L, 0, 0), cl_rect(GRAB_L, 0, 2)
-_S3v, _S2v, _S1v = (cl_rect(STATIC_L, 0, lv) for lv in range(3))   # 静止态净空
-
-
-def s3(vals):
-    """净空三元组 -> "0.30 / 0.15 / 0.10" """
-    return " / ".join(fmt(v) for v in vals)
-
-
-_I3s, _I2s, _I1s = s3(_I3v), s3(_I2v), s3(_I1v)
-_G3s = s3(_G3v)
-_S3s, _S2s, _S1s = s3(_S3v), s3(_S2v), s3(_S1v)
-_IK0, _IK3 = cl_rect(IDLE_F_L, 0, 0)[0], cl_rect(IDLE_F_L, 3, 0)[0]   # 空载行进向 L3 首/末档
-_CK0 = cl_rect(CARGO_L, 0, 0, EDGE_CARGO)[0]
-_SPIN = circle_layers((0.45, 0.55, 0.70), n=3)
-_SPv = tuple(cl_circle(_SPIN, t, 2) for t in range(3))               # 旋转 L1 各档净空
-_SP3 = tuple(cl_circle(_SPIN, t, 0) for t in range(3))               # 旋转 L3 各档净空
-
-STATES = [
-    dict(no=1, name="空载正走", key="idle_forward", dir=1, kind="rect", axis="v  (m/s)",
-         tiers=T_V4, layers=IDLE_F_L, cargo=None,
-         notes=[
-             f"L1 预警层（第 0 档）净空 {_I1s} m（行进向 / 反向 / 侧向）—— 行进向放得最远，"
-             f"指“车头外缘再往前 {fmt(_I1v[0])} m 就开始减速”",
-             f"三层由内到外：L3 停止 {_I3s} → L2 减速 {_I2s} → L1 预警 {_I1s} m"
-             f"（行进向 / 反向 / 侧向，均为自车体外缘量起的净空）",
-             f"外扩量：行进向 L1−L3 = {fmt(_I1v[0] - _I3v[0])} m，"
-             f"侧向仅 {fmt(_I1v[2] - _I3v[2])} m —— "
-             f"正前是高速接近的主要风险方向，侧向过宽会在窄通道里频繁误触发",
-         ]),
-    dict(no=2, name="空载倒走", key="idle_backward", dir=-1, kind="rect", axis="v  (m/s)",
-         tiers=T_V4, layers=IDLE_F_L, cargo=None,
-         notes=[
-             "与空载正走完全镜像：把“前方”定义改到 -x，数值一字不改",
-             f"L3 净空：行进向（车尾侧）{fmt(_I3v[0])} / 反向（车头侧）{fmt(_I3v[1])}"
-             f" / 侧向 {fmt(_I3v[2])} m",
-             "实现上只需把矩形 x 取负：[[-F,-S],[-F,S],[B,S],[B,-S]]",
-         ]),
-    dict(no=3, name="正走抓料框", key="grab_approach", dir=1, kind="rect", axis="—",
-         tiers=("固定",), layers=GRAB_L, cargo=None,
-         notes=[
-             f"用矩形而非圆：圆要包住车体至少得取 R = {fmt(BODY_R)} m（车体半对角线），"
-             f"而要给出行进向 {fmt(_G3v[0])} m 净空就得取 R = {fmt(R_F + _G3v[0])} m，"
-             f"侧向同时被撑到 {fmt(R_F + _G3v[0])} m；矩形则能只放行进向、把侧向压在 "
-             f"{fmt(_G3v[2])} m，正对“确保能靠近货物”",
-             f"三级整体收缩：L3 净空 {_G3s} m（行进向 / 反向 / 侧向），"
-             f"行进向净空仅 {fmt(_G3v[0])} m —— 车头外缘再往前 {fmt(_G3v[0])} m 就到停止边界，"
-             f"刚好够完成抓取",
-             "不做速度分档：对位阶段车速由料框对位逻辑压住，不需要靠边界降速",
-             f"若实际存在较大朝向偏差（斜向进场、需在料框旁原地转头），矩形侧向净空只有 "
-             f"{fmt(_G3v[2])} m，斜向进场时这点余量不够用；这种情况应改回圆，"
-             f"取 R = 0.40 m（净空 {fmt(0.40 - BODY_R)} m）",
-         ]),
-    dict(no=4, name="搬货倒走", key="cargo_backward", dir=-1, kind="rect", axis="v  (m/s)",
-         tiers=T_V4, layers=CARGO_L, cargo="travel",
-         notes=[
-             "货框外廓 1.20 × 0.70 m（相对车体中心 前 0.60 / 后 0.35 / 半宽 0.35）",
-             f"本状态的净空一律自货框外缘量起，不是自车体。L3 行进向净空 {fmt(_C3v[0])} m，"
-             f"即停止边界比货框前缘还远出 {fmt(_C3v[0])} m，确保停止层始终包住货物",
-             f"反向净空 {fmt(_C3v[1])} m、侧向净空 {fmt(_C3v[2])} m 收紧 —— "
-             f"避免转向贴边时被车头侧误触发",
-             f"注意反向 L3 净空为 0：边界与货框后缘齐平（{fmt(C_B)} m）。若货框改为居中"
-             f"（后缘也到 {fmt(C_F)} m），则反向 L3 边界须跟着货框同步外扩到 {fmt(C_F)} m"
-             f"（即再外扩 {fmt(C_F - C_B)} m），否则倒车时货框尾部无保护",
-         ]),
-    dict(no=5, name="搬货正走", key="cargo_forward", dir=1, kind="rect", axis="v  (m/s)",
-         tiers=T_V4, layers=CARGO_L, cargo="travel",
-         notes=[
-             "与搬货倒走完全镜像：行进方向一侧覆盖货物，另一侧与两侧收紧",
-             f"L3 净空 {s3(_C3v)} → L2 净空 {s3(_C2v)} → L1 净空 {s3(_C1v)} m"
-             f"（行进向 / 反向 / 侧向，自货框外缘量起）",
-             f"L1 相对 L3 的外扩量：行进向 +{fmt(_C1v[0] - _C3v[0])} m、"
-             f"侧向 +{fmt(_C1v[2] - _C3v[2])} m（均自货框外缘量起）",
-             f"速度分档沿用主律：行进向 L3 净空由 {fmt(_CK0)} m（第 0 档）随速度放宽，"
-             f"侧向、反向只加 0.03~0.04 m/档",
-         ]),
-    dict(no=6, name="静止", key="stationary", dir=1, kind="rect", axis="—",
-         tiers=("固定",), layers=STATIC_L, cargo=None,
-         notes=[
-             f"微小正走矩形，单档：L3 净空 {_S3s} → L2 {_S2s} → L1 {_S1s} m"
-             f"（行进向 / 反向 / 侧向，自车体外缘量起），与正走抓料框同一套收缩间隙",
-             "静止时车不动，误触发只发零速、代价极低，因此可以取到最小；"
-             f"前向留 {fmt(_S3v[0])} m、后/侧只留 {fmt(_S3v[1])} / {fmt(_S3v[2])} m",
-             f"用矩形而非同心圆：圆要给出前向 {fmt(_S3v[0])} m 净空就得取"
-             f" R = {fmt(R_F + _S3v[0])} m（≥ 车体半对角线 {fmt(BODY_R)} m），"
-             f"侧向被同时撑到 {fmt(R_F + _S3v[0])} m（净空 {fmt(R_F + _S3v[0] - R_S)} m）；"
-             f"矩形把侧向压在 {fmt(_S3v[2])} m，窄空间里不白占",
-             "作用：防被外部移动物体/人员顶到，也防静止中被残留的微小指令带偏",
-         ]),
-    dict(no=7, name="原地旋转", key="spin_in_place", dir=0, kind="circle", axis="|w|  (rad/s)",
-         tiers=T_W3, layers=circle_layers((0.45, 0.55, 0.70), n=3), cargo=None,
-         notes=[
-             f"三级同心圆，L3 半径随 |w| 分 3 档：0.45 / 0.55 / 0.70 m，"
-             f"净空分别为 {s3(_SP3)} m（半径 − 车体半对角线 {fmt(BODY_R)} m）",
-             "旋转时车体扫过的是一整圈，所以用圆而非矩形；四角也需要等距保护",
-             f"载货旋转时 L3 半径须 ≥ 货框外接半径 √(0.60²+0.35²) = {fmt(CARGO_R)} m，"
-             f"即至少取 0.70 m 档（此时自货框外缘量起的净空仅 {fmt(0.70 - CARGO_R)} m）",
-         ]),
-    dict(no=8, name="去充电", key="dock_charge", dir=1, kind="rect", axis="v  (m/s)",
-         tiers=T_V4, layers=kill_front(IDLE_F_L), cargo=None, mask="front",
-         notes=[
-             "前方 L3/L2/L1 前缘全部压在 x = 0（车体中心），x > 0 区域完全不参与碰撞判定；"
-             "该方向没有净空可言，图中记作「0（屏蔽）」",
-             f"后方（反向）净空 {fmt(_I3v[1])} / {fmt(_I2v[1])} / {fmt(_I1v[1])} m、"
-             f"侧向净空 {fmt(_I3v[2])} / {fmt(_I2v[2])} / {fmt(_I1v[2])} m（L3 / L2 / L1），"
-             f"沿用空载正走值并随速度分档",
-             f"代价：车体前 {fmt(R_F)} m 的侧向也失去保护；若需保留，建议用 exclusion_zone "
-             f"只挖掉充电桩本体，而不是整体屏蔽前方",
-         ]),
-    dict(no=9, name="充电结束离开", key="undock_leave", dir=-1, kind="rect", axis="v  (m/s)",
-         tiers=T_V4, layers=kill_rear(IDLE_F_L), cargo=None, mask="rear",
-         notes=[
-             "与去充电衔接：去充电是车头 +x 方向扎入充电桩，故离开时车头不动、沿 -x 倒车退出",
-             "「后方」= 行进方向的反侧 = 充电桩所在侧（+x），该半平面屏蔽，净空记作「0（屏蔽）」；"
-             f"行进向仍保留净空 {fmt(_I3v[0])} / {fmt(_I2v[0])} / {fmt(_I1v[0])} m"
-             f"（L3 / L2 / L1）",
-             "若现场实际是「调头后向前驶离」，则屏蔽侧应换成 -x，本图整体左右镜像",
-         ]),
-]
-
-# ---------------- 尺寸档切换 ----------------
-# 导入时按仿真档建好 STATES；实时切换只重建几何，notes 文字仍描述仿真档（仅用于 SVG）。
-_BASE_STATE_LAYERS = {st["no"]: st["layers"] for st in STATES}
-CURRENT_PROFILE = "sim"
-
-
-def apply_profile(name):
-    """按尺寸档重建 STATES 的 layers 与净空基准。
-
-    sim : 0.52 × 0.36 m 仿真车体，全部数值与旧版逐点一致。
-    real: 1.2 × 0.8 m 实车外廓；边界 = 实测外缘 + 原设计净空。
-    """
-    global R_F, R_B, R_S, C_F, C_B, C_S
-    global CARGO_R, BODY_R, EDGE_IDLE, EDGE_CARGO, CURRENT_PROFILE, _SPIN
-
-    if name not in PROFILES:
-        raise ValueError(f"未知尺寸档 {name!r}，可选：{', '.join(PROFILES)}")
-
-    dims = PROFILES[name]
-    R_F, R_B, R_S = dims["R_F"], dims["R_B"], dims["R_S"]
-    C_F, C_B, C_S = dims["C_F"], dims["C_B"], dims["C_S"]
-    CARGO_R = math.hypot(C_F, C_S)
-    BODY_R = math.hypot(R_F, R_S)
-    EDGE_IDLE = (R_F, R_B, R_S)
-    EDGE_CARGO = (C_F, C_B, C_S)
-
-    if name == "sim":
-        # 恢复导入时的对象，保证仿真行为与尺寸逐点不变。
-        for st in STATES:
-            st["layers"] = _BASE_STATE_LAYERS[st["no"]]
-        _SPIN = _BASE_STATE_LAYERS[7]
-    else:
-        idle = rect_layers(R_F + 0.08, R_B + 0.10, R_S + 0.05)
-        cargo = rect_layers(C_F + 0.15, C_B + 0.02, C_S + 0.05)
-        grab = micro_layers(R_F + 0.08, R_B + 0.01, R_S + 0.04)
-        static = static_layers()
-        spin = circle_layers((BODY_R + 0.08, BODY_R + 0.23, BODY_R + 0.38), n=3)
-        layers = {1: idle, 2: idle, 3: grab, 4: cargo, 5: cargo,
-                  6: static, 7: spin,
-                  8: kill_front(idle), 9: kill_rear(idle)}
-        for st in STATES:
-            st["layers"] = layers[st["no"]]
-        _SPIN = spin
-
-    CURRENT_PROFILE = name
-
-
-# ---------------- 绘图基础设施 ----------------
+################################################################################
+# 参数 / 常量（全部集中在此，函数一律放下面）
+################################################################################
 C_L1, C_L2, C_L3 = "#43a047", "#fb8c00", "#e53935"
 # 填充索引与 layers[tier] 一致：0=L3(最内,填充最重) 1=L2 2=L1(最外,填充最轻)
 FILL_OP = (0.20, 0.13, 0.09)
@@ -329,8 +30,13 @@ FILL_OP = (0.20, 0.13, 0.09)
 NAME_OF_LV = ((0, "L3 停止", C_L3), (1, "L2 减速", C_L2), (2, "L1 预警", C_L1))
 TIER_COLORS = ("#1e88e5", "#8e24aa", "#e53935", "#00897b")
 FONT = "Noto Sans CJK SC, Noto Sans CJK JP, Source Han Sans SC, sans-serif"
+# 尺寸标注线颜色（按层）：0=L3 红 / 1=L2 橙 / 2=L1 绿
+DIM_COLORS = {0: "#c62828", 1: "#e65100", 2: "#2e7d32"}
 
 
+################################################################################
+# 函数（参数/常量已在上方）
+################################################################################
 def esc(s):
     return html.escape(str(s), quote=True)
 
@@ -357,23 +63,6 @@ class View:
         return " ".join(f"{self.X(x):.1f},{self.Y(y):.1f}" for x, y in pts)
 
 
-def rect_pts(F, B, S, d):
-    xmax, xmin = (F, -B) if d > 0 else (B, -F)
-    return [(xmax, -S), (xmax, S), (xmin, S), (xmin, -S)]
-
-
-def circle_pts(R, n=120):
-    return [(R * math.cos(2 * math.pi * i / n), R * math.sin(2 * math.pi * i / n)) for i in range(n)]
-
-
-def shape_pts(state, lv, tier):
-    """lv: 0=L3 1=L2 2=L1"""
-    if state["kind"] == "circle":
-        return circle_pts(state["layers"][tier][lv])
-    F, B, S = state["layers"][tier][lv]
-    return rect_pts(F, B, S, state["dir"])
-
-
 def extent(state, tier=0):
     """该档 L1（最外层 lv=2）的 x 正向 / x 负向 / y 向跨度 —— 只用于定视图范围"""
     if state["kind"] == "circle":
@@ -396,15 +85,8 @@ def cargo_pts(state):
 
 
 def body_pts():
-    return rect_pts(R_F, R_B, R_S, 1)
-
-
-def robot_edge(state, axis):
-    """该方向上机器人本体（载货时含货框）最外缘到中心的距离。
-    axis: 0=行进向 1=反向 2=侧向；圆形状态用车体半对角线 / 货框外接半径。"""
-    if state["kind"] == "circle":
-        return CARGO_R if state.get("cargo") else BODY_R
-    return (C_F, C_B, C_S)[axis] if state.get("cargo") else (R_F, R_B, R_S)[axis]
+    # 车体轮廓是真实矩形足迹，不倒圆角（与避障边界的圆角区分）。
+    return sharp_rect_pts(R_F, R_B, R_S, 1)
 
 
 def draw_hatch_defs():
@@ -476,9 +158,6 @@ def draw_arrow(buf, v, state, span):
     bx = x1 - hd * d if d > 0 else x0 + hd
     buf.append(f'<polygon points="{tip:.0f},{y:.0f} {bx:.0f},{y - hd * 0.55:.0f} '
                f'{bx:.0f},{y + hd * 0.55:.0f}" fill="#1565c0"/>')
-
-
-DIM_COLORS = {0: "#c62828", 1: "#e65100", 2: "#2e7d32"}
 
 
 def draw_dims(buf, v, state, tier=0, lv=2):
@@ -700,14 +379,9 @@ def render_state(state, path):
                     [(C_L3, 'L3 停止（最内·红）', None), (C_L2, 'L2 减速（橙）', None),
                      (C_L1, 'L1 预警（最外·绿）', None)])
 
-    # 设计要点 + 三个边界框的距离表
+    # 三个边界框的距离表（设计要点 notes 已移除，只保留边界表）
     ny = panel_y + panel_h + 34
-    buf.append(f'<text x="50" y="{ny}" font-size="16" font-weight="600" fill="#1a237e">'
-               f'设计要点</text>')
-    for i, n in enumerate(state["notes"]):
-        buf.append(f'<text x="50" y="{ny + 26 + i * 24}" font-size="14.5" fill="#37474f">'
-                   f'·　{esc(n)}</text>')
-    draw_boundary_table(buf, state, 50, ny + 40 + len(state["notes"]) * 24)
+    draw_boundary_table(buf, state, 50, ny)
     buf.append('</svg>')
 
     with open(path, "w", encoding="utf-8") as fh:
@@ -873,3 +547,5 @@ if __name__ == "__main__":
     render_spec(os.path.join(OUT, "spec_table.md"))
     print("wrote", os.path.join(OUT, "00_overview.svg"))
     print("wrote", os.path.join(OUT, "spec_table.md"))
+
+
